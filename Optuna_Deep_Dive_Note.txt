@@ -1,0 +1,784 @@
+
+# ============================================================
+#  OPTUNA — COMPLETE REFERENCE NOTE
+#  Copy this into a Colab TEXT cell and read while coding
+#  Context: Level 5 — CIFAR-100 ResNet Hyperparameter Search
+# ============================================================
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 1 — WHAT IS OPTUNA AND WHY DO YOU NEED IT?
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Optuna is a Python library for AUTOMATIC HYPERPARAMETER OPTIMIZATION.
+Instead of you manually picking lr=0.01, num_blocks=3, dropout=0.2 and
+hoping they work — Optuna SEARCHES for the best combination FOR you,
+intelligently, using math.
+
+THE CORE PROBLEM IT SOLVES:
+You have a model with many knobs (hyperparameters):
+  - Learning rate        → could be 0.0001 to 0.1
+  - Weight decay         → could be 1e-5 to 1e-3
+  - Number of res blocks → could be 2, 3, or 4
+  - Base channels        → could be 32, 64, or 128
+  - Dropout rate         → could be 0.0, 0.1, 0.3, 0.5
+
+If each has just 4 options → 4^5 = 1024 combinations to test.
+At 10 minutes per trial → 170 HOURS of compute. Impossible.
+
+THREE APPROACHES (worst to best):
+
+  [1] MANUAL SEARCH (what beginners do)
+      You guess. You change one thing. You re-run. You guess again.
+      Problem: you'll never find the best combo. Too slow. Too biased
+      by your own intuition about what "should" work.
+
+  [2] GRID SEARCH (exhaustive, dumb)
+      Test every single combination systematically.
+      Problem: computationally explosive. 5 hyperparams × 5 values = 3125 runs.
+      All combinations get equal compute — even obviously bad ones.
+
+  [3] RANDOM SEARCH (better than grid, still dumb)
+      Randomly sample combinations and test them.
+      Surprisingly good vs grid search (covers space more efficiently).
+      Problem: still wastes compute on bad regions. No learning from past trials.
+
+  [4] BAYESIAN OPTIMIZATION with TPE — WHAT OPTUNA DOES (BEST)
+      After each trial, Optuna LEARNS which regions of the search space
+      produced good results. It then FOCUSES future trials on promising
+      regions. Gets smarter with every single trial.
+      This is what researchers actually use.
+
+INSTALL:
+  !pip install optuna optuna-dashboard
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 2 — THE FOUR CORE CONCEPTS (MENTAL MODEL)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+You must understand these four things before writing any code.
+
+──────────────────────────────────────────────────────────────
+  CONCEPT 1: STUDY
+──────────────────────────────────────────────────────────────
+
+A STUDY is the entire optimization experiment.
+Think of it as a container that:
+  - Holds ALL your trials (each attempted hyperparameter combination)
+  - Remembers ALL past results
+  - Uses past results to suggest better next hyperparameters
+  - Tracks the BEST trial found so far
+
+You create it once:
+  study = optuna.create_study(direction='maximize')
+
+direction='maximize' → you want to MAXIMIZE your objective (val accuracy).
+direction='minimize' → use this if objective is a loss (val loss).
+
+The study persists in memory (or to a database).
+After optimize() finishes, you can query study.best_params, study.best_value,
+study.trials, and plot everything.
+
+──────────────────────────────────────────────────────────────
+  CONCEPT 2: TRIAL
+──────────────────────────────────────────────────────────────
+
+A TRIAL is ONE attempt — one specific set of hyperparameters tested once.
+Optuna creates a new Trial object for each run of your objective function.
+
+Each trial has:
+  - A unique number (trial.number: 0, 1, 2, ...)
+  - The hyperparameter values it was given (trial.params)
+  - The result it achieved (trial.value)
+  - A state: COMPLETE, PRUNED, or FAIL
+
+When you write def objective(trial): — that `trial` argument is a Trial object.
+You use it to ASK Optuna for hyperparameter values (more on this in Section 3).
+
+After 20 trials, you can inspect all of them:
+  for t in study.trials:
+      print(t.number, t.params, t.value)
+
+──────────────────────────────────────────────────────────────
+  CONCEPT 3: OBJECTIVE FUNCTION
+──────────────────────────────────────────────────────────────
+
+The OBJECTIVE FUNCTION is the Python function you write that:
+  1. Asks Optuna for hyperparameter values via trial.suggest_*()
+  2. Builds your model using those values
+  3. Trains your model
+  4. Returns the metric you want to optimize (e.g., val_accuracy)
+
+Optuna calls this function once per trial. Your job is just to write it.
+Optuna's job is to decide WHAT hyperparameters to pass each time.
+
+def objective(trial):
+    # Step 1: Ask Optuna for values
+    lr = trial.suggest_float('lr', 1e-4, 1e-1, log=True)
+    # Step 2: Build model with those values
+    model = build_resnet(lr=lr, ...)
+    # Step 3: Train
+    val_acc = train_and_evaluate(model, ...)
+    # Step 4: Return the metric
+    return val_acc
+
+KEY RULE: The objective function MUST return a single number.
+That number is what Optuna uses to judge whether the trial was good or bad.
+Higher is better if direction='maximize'. Lower is better if direction='minimize'.
+
+──────────────────────────────────────────────────────────────
+  CONCEPT 4: SAMPLER (THE BRAIN OF OPTUNA)
+──────────────────────────────────────────────────────────────
+
+The SAMPLER is the algorithm Optuna uses to DECIDE what hyperparameter
+values to suggest for the next trial, based on all past trial results.
+
+Default sampler = TPE (Tree-structured Parzen Estimator).
+This is Bayesian Optimization. It is smart. You almost never need to change it.
+
+Other samplers exist (CmaEsSampler, RandomSampler, GridSampler) but for your
+Level 5 CIFAR-100 problem, the default TPE is exactly what you want.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 3 — HOW TPE ACTUALLY WORKS (THE MATH, SIMPLIFIED)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+You don't need to implement this. But you need to understand it to use
+Optuna correctly and explain it to anyone who asks.
+
+THE CORE IDEA:
+After several trials, TPE splits past trials into two groups:
+  - l(x): the "good" group  → top γ% of trials by objective value
+  - g(x): the "bad" group   → the remaining (worse) trials
+
+γ (gamma) is typically 0.25 → top 25% are "good", bottom 75% are "bad".
+
+TPE then builds a PROBABILITY MODEL for each group:
+  - l(x): what distribution of hyperparameter values led to GOOD results?
+  - g(x): what distribution of hyperparameter values led to BAD results?
+
+To pick the NEXT set of hyperparameters, TPE maximizes:
+  l(x) / g(x)
+
+In plain English: "Find the hyperparameter values that are
+LIKELY under the good distribution AND UNLIKELY under the bad distribution."
+
+This is why TPE is smart: it remembers where it's been,
+learns what works, and concentrates search in promising regions.
+
+PRACTICAL CONSEQUENCE FOR YOU:
+The first ~5 trials are essentially random (not enough data for TPE to learn).
+The magic starts from trial 5–10 onward. This means:
+  - You need at least 10–15 trials for TPE to show its value over random search.
+  - For your Level 5 problem: 20 trials minimum, 50 if you have compute.
+  - Don't judge Optuna after 5 trials. Give it room to learn.
+
+THE WARMUP PERIOD:
+  study = optuna.create_study(
+      sampler=optuna.samplers.TPESampler(
+          n_startup_trials=10,  # first 10 trials are random, then TPE kicks in
+          seed=42               # for reproducibility
+      )
+  )
+n_startup_trials=10 means: sample randomly for the first 10 trials to
+build enough data, then switch to intelligent TPE sampling.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 4 — ALL THE trial.suggest_* METHODS YOU NEED
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+This is what you use INSIDE the objective function to ask Optuna for values.
+Each call has a NAME (string) — this is how Optuna tracks that hyperparameter
+across trials. The name must be consistent across all trials.
+
+──────────────────────────────────────────────────────────────
+suggest_float(name, low, high, *, log=False, step=None)
+──────────────────────────────────────────────────────────────
+
+For continuous floating point values.
+
+  lr = trial.suggest_float('lr', 1e-4, 1e-1)
+  # Samples uniformly between 0.0001 and 0.1
+
+  lr = trial.suggest_float('lr', 1e-4, 1e-1, log=True)
+  # Samples log-uniformly — ALMOST ALWAYS USE THIS FOR LR AND WEIGHT DECAY
+  # Why? Because lr=0.001 and lr=0.002 are meaningfully different,
+  # but lr=0.09 and lr=0.1 are nearly the same.
+  # Log scale respects the ORDER OF MAGNITUDE nature of these parameters.
+
+  dropout = trial.suggest_float('dropout', 0.0, 0.5, step=0.1)
+  # Samples from {0.0, 0.1, 0.2, 0.3, 0.4, 0.5} — discrete steps
+
+WHEN TO USE log=True:
+  → Learning rate:   YES  (spans multiple orders of magnitude)
+  → Weight decay:    YES  (same reason)
+  → Dropout:         NO   (uniform range 0–0.5 is fine)
+  → Momentum:        NO   (usually stays near 0.9, small range)
+
+──────────────────────────────────────────────────────────────
+suggest_int(name, low, high, *, log=False, step=1)
+──────────────────────────────────────────────────────────────
+
+For integer values (inclusive on both ends).
+
+  num_blocks = trial.suggest_int('num_blocks', 2, 4)
+  # Samples from {2, 3, 4}
+
+  base_channels = trial.suggest_int('base_ch', 32, 128, step=32)
+  # Samples from {32, 64, 96, 128}
+
+──────────────────────────────────────────────────────────────
+suggest_categorical(name, choices)
+──────────────────────────────────────────────────────────────
+
+For a fixed list of options. Can be strings, ints, floats, bools.
+
+  optimizer_name = trial.suggest_categorical('optimizer', ['adam', 'sgd'])
+  activation     = trial.suggest_categorical('activation', ['relu', 'gelu', 'silu'])
+  use_residual   = trial.suggest_categorical('use_residual', [True, False])
+  kernel_size    = trial.suggest_categorical('kernel_size', [3, 5])
+
+IMPORTANT: suggest_categorical does NOT assume any ordering.
+'relu', 'gelu', 'silu' are just three distinct choices — Optuna treats
+them as unordered categories. TPE learns WHICH categories tend to work.
+
+If your choices ARE ordered (like channel counts 32, 64, 128),
+prefer suggest_int with step over suggest_categorical.
+It lets TPE model the ordering (larger channels = more capacity trend).
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 5 — PRUNERS (KILL BAD TRIALS EARLY, SAVE COMPUTE)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+A PRUNER monitors a trial as it trains and kills it early if it's clearly
+going nowhere. This is Optuna's version of early stopping, but smarter —
+it compares each trial against ALL past trials.
+
+Without pruning: every trial trains for all N epochs, even terrible ones.
+With pruning:    bad trials are killed at epoch 3 or 5, saving 70% of compute.
+
+THE MEDIAN PRUNER (most common, use this for Level 5):
+
+  study = optuna.create_study(
+      direction='maximize',
+      pruner=optuna.pruners.MedianPruner(
+          n_startup_trials=5,   # don't prune any of the first 5 trials
+          n_warmup_steps=3,     # within a trial, don't prune before epoch 3
+          interval_steps=1      # check every epoch
+      )
+  )
+
+HOW IT WORKS:
+At each epoch (step) where you report an intermediate value,
+MedianPruner checks: "Is this trial's current val_acc BELOW the median
+of all other trials at the same epoch?"
+If YES → prune this trial (kill it, move to next trial).
+
+TO USE A PRUNER, you must do TWO things inside objective():
+
+  1. REPORT intermediate values at each epoch:
+       trial.report(val_acc, step=epoch)
+
+  2. CHECK if Optuna wants to prune this trial:
+       if trial.should_prune():
+           raise optuna.exceptions.TrialPruned()
+
+  A pruned trial is recorded as PRUNED (not FAIL).
+  It contributes partial information to TPE — not wasted.
+
+COMPLETE EXAMPLE with pruner inside training loop:
+
+  def objective(trial):
+      lr         = trial.suggest_float('lr', 1e-4, 1e-1, log=True)
+      num_blocks = trial.suggest_int('num_blocks', 2, 4)
+
+      model     = build_model(num_blocks).to(device)
+      optimizer = torch.optim.SGD(model.parameters(), lr=lr,
+                                  momentum=0.9, weight_decay=5e-4)
+
+      for epoch in range(NUM_EPOCHS):
+          train_one_epoch(model, optimizer, train_loader)
+          val_acc = evaluate(model, val_loader)
+
+          # REPORT to pruner after each epoch
+          trial.report(val_acc, step=epoch)
+
+          # CHECK if we should prune
+          if trial.should_prune():
+              raise optuna.exceptions.TrialPruned()
+
+      return val_acc   # final val_acc returned only if not pruned
+
+OTHER PRUNERS (FYI):
+  - HyperbandPruner:  More aggressive. Based on Hyperband algorithm.
+                      Good when trials vary wildly in length.
+  - SuccessiveHalvingPruner: Like HyperbandPruner but simpler.
+  - NopPruner:        No pruning (equivalent to not using one).
+  For Level 5: MedianPruner is perfect.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 6 — CONDITIONAL HYPERPARAMETERS (IMPORTANT PATTERN)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Some hyperparameters only make sense given other choices.
+Example: SGD has momentum, Adam doesn't. You can express this conditionally:
+
+  optimizer_name = trial.suggest_categorical('optimizer', ['sgd', 'adam'])
+
+  if optimizer_name == 'sgd':
+      momentum = trial.suggest_float('momentum', 0.8, 0.99)
+      optimizer = torch.optim.SGD(model.parameters(), lr=lr,
+                                  momentum=momentum, weight_decay=wd)
+  else:
+      beta1 = trial.suggest_float('beta1', 0.85, 0.99)
+      optimizer = torch.optim.Adam(model.parameters(), lr=lr,
+                                   betas=(beta1, 0.999), weight_decay=wd)
+
+Optuna handles this naturally — it only suggests 'momentum' in trials where
+optimizer='sgd'. The parameter space is DYNAMIC per trial.
+
+Another example for your ResNet (Level 5):
+
+  use_residual = trial.suggest_categorical('use_residual', [True, False])
+
+  if use_residual:
+      # Only search for zero_init_last_bn when residual is enabled
+      # (makes no sense without skip connections)
+      zero_init_bn = trial.suggest_categorical('zero_init_bn', [True, False])
+  else:
+      zero_init_bn = False
+
+This is a TREE-STRUCTURED search space — which is exactly why the algorithm
+is called Tree-structured Parzen Estimator. It was designed for this.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 7 — READING RESULTS AFTER OPTIMIZATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+After study.optimize() finishes, extract everything you need:
+
+  # Best hyperparameter values
+  print("Best params:", study.best_params)
+  # e.g.: {'lr': 0.0042, 'num_blocks': 3, 'base_ch': 64, 'dropout': 0.1}
+
+  # Best objective value achieved
+  print("Best val_acc:", study.best_value)
+
+  # The full Trial object for the best trial
+  best_trial = study.best_trial
+  print("Best trial number:", best_trial.number)
+  print("Best trial params:", best_trial.params)
+  print("Best trial value:", best_trial.value)
+
+  # All completed trials (excludes PRUNED and FAILED)
+  completed = [t for t in study.trials
+               if t.state == optuna.trial.TrialState.COMPLETE]
+  print(f"Completed trials: {len(completed)}")
+
+  # Inspect every trial
+  for trial in study.trials:
+      print(f"Trial {trial.number}: {trial.params} → {trial.value:.4f} [{trial.state}]")
+
+  # Convert all trials to a pandas DataFrame for analysis
+  df = study.trials_dataframe()
+  print(df.sort_values('value', ascending=False).head(10))
+  # Columns: number, value, state, params_lr, params_num_blocks, ...
+
+THE TRIAL STATES:
+  TrialState.COMPLETE  → ran to completion, has a valid return value
+  TrialState.PRUNED    → was killed early by the pruner (partial data only)
+  TrialState.FAIL      → an exception was raised (NOT TrialPruned, a real error)
+  TrialState.RUNNING   → currently executing (parallel runs)
+  TrialState.WAITING   → queued but not started yet
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 8 — VISUALIZATION (REQUIRED FOR YOUR DELIVERABLE)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Optuna has built-in visualization. These produce interactive Plotly charts.
+Your deliverable requires these plots.
+
+  import optuna.visualization as vis
+
+  # 1. OPTIMIZATION HISTORY — value of each trial over time
+  #    Shows: is the search converging? Are later trials better?
+  fig = vis.plot_optimization_history(study)
+  fig.show()
+
+  # 2. PARAMETER IMPORTANCES — which hyperparameter mattered most?
+  #    This is the most research-valuable plot. Shows which knob
+  #    had the highest impact on your val_acc.
+  fig = vis.plot_param_importances(study)
+  fig.show()
+
+  # 3. CONTOUR PLOT — how two params interact
+  #    Look for regions of dark color (high val_acc)
+  fig = vis.plot_contour(study, params=['lr', 'num_blocks'])
+  fig.show()
+
+  # 4. SLICE PLOT — marginal effect of each param on objective
+  fig = vis.plot_slice(study)
+  fig.show()
+
+  # 5. PARALLEL COORDINATE — see all params of all trials at once
+  #    Color = objective value. Lets you see which "paths" lead to good results.
+  fig = vis.plot_parallel_coordinate(study)
+  fig.show()
+
+  # 6. HYPERPARAMETER RELATIONSHIPS (scatter matrix)
+  fig = vis.plot_edf(study)   # Empirical Distribution Function
+  fig.show()
+
+FOR YOUR LEVEL 5 DELIVERABLE, at minimum produce:
+  □ plot_optimization_history → paste screenshot in notebook
+  □ plot_param_importances    → answer "which HP mattered most?"
+  □ plot_contour(lr, num_blocks) → how these two interact
+
+HOW TO INTERPRET plot_param_importances:
+  If lr has importance 0.72 and num_blocks has 0.15 and dropout has 0.08,
+  it means: getting the learning rate right is 5× more important than
+  getting the number of blocks right.
+  THIS IS A RESEARCH FINDING. Write one sentence about it in your analysis.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 9 — PROXY TRAINING (HOW TO MAKE IT FAST IN COLAB)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+The biggest mistake: running full 100-epoch training inside the objective.
+20 trials × 100 epochs = 2000 epoch-runs. That's 6–10 hours on a free Colab.
+
+The solution: PROXY TRAINING. Train for fewer epochs per trial.
+Use the proxy result to RANK candidates. Re-train only the winner fully.
+
+RECOMMENDED SETUP FOR YOUR LEVEL 5 (free Colab T4):
+
+  PROXY EPOCHS = 15     # quick enough to separate good from bad
+  FULL EPOCHS  = 100    # only for the best config found
+
+Inside objective():
+  val_acc = train_and_evaluate(model, train_loader, val_loader,
+                               epochs=PROXY_EPOCHS)
+  return val_acc
+
+After study finishes:
+  # Get best config
+  best_config = study.best_params
+
+  # Re-train best config from scratch for FULL epochs, 3 seeds
+  results = []
+  for seed in [42, 0, 123]:
+      set_seed(seed)
+      model = build_model(**best_config)
+      acc = train_and_evaluate(model, train_loader, val_loader,
+                               epochs=FULL_EPOCHS)
+      results.append(acc)
+  print(f"Best config full-train: {mean(results):.2f} ± {std(results):.2f}")
+
+WHY THIS WORKS:
+Correlation between 15-epoch accuracy and 100-epoch accuracy is HIGH.
+A model that reaches 35% val_acc in 15 epochs will almost always reach
+higher final accuracy than one that reaches 25% in 15 epochs.
+The ranking is preserved even if the absolute values shift.
+
+ADDITIONAL SPEEDUP TRICKS:
+  - Use a subset of training data (50%) for proxy trials only
+  - Reduce model size (half channels) for proxy, scale up for final run
+  - Use AMP (automatic mixed precision) for every trial:
+      from torch.cuda.amp import autocast, GradScaler
+      scaler = GradScaler()
+      with autocast():
+          outputs = model(inputs)
+          loss = criterion(outputs, labels)
+      scaler.scale(loss).backward()
+      scaler.step(optimizer)
+      scaler.update()
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 10 — COMPLETE WORKING EXAMPLE FOR YOUR LEVEL 5
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+This is a full template. Fill in your own build_model() and
+train_one_epoch() / evaluate() functions.
+
+------------------------------------------------------------
+import optuna
+import optuna.visualization as vis
+import torch
+import torch.nn as nn
+
+PROXY_EPOCHS = 15
+FULL_EPOCHS  = 100
+DEVICE       = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+# ── Suppress Optuna's per-trial log spam ──────────────────
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+# ── Your model builder (replace with real implementation) ─
+def build_model(num_blocks, base_ch, dropout, use_residual):
+    # Returns an nn.Module based on these hyperparams
+    ...
+
+def train_and_evaluate(model, num_epochs, lr, weight_decay):
+    optimizer = torch.optim.SGD(
+        model.parameters(),
+        lr=lr,
+        momentum=0.9,
+        weight_decay=weight_decay
+    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=num_epochs
+    )
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
+
+    best_val_acc = 0.0
+    for epoch in range(num_epochs):
+        model.train()
+        for inputs, labels in train_loader:
+            inputs, labels = inputs.to(DEVICE), labels.to(DEVICE)
+            optimizer.zero_grad()
+            loss = criterion(model(inputs), labels)
+            loss.backward()
+            optimizer.step()
+        scheduler.step()
+
+        model.eval()
+        correct = total = 0
+        with torch.no_grad():
+            for inputs, labels in val_loader:
+                inputs, labels = inputs.to(DEVICE), labels.to(DEVICE)
+                preds = model(inputs).argmax(dim=1)
+                correct += (preds == labels).sum().item()
+                total   += labels.size(0)
+        val_acc = correct / total
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+
+    return best_val_acc
+
+# ── OBJECTIVE FUNCTION ────────────────────────────────────
+def objective(trial):
+    # 1. Ask Optuna for hyperparameter values
+    lr           = trial.suggest_float('lr', 1e-3, 1e-1, log=True)
+    weight_decay = trial.suggest_float('wd', 1e-5, 1e-3, log=True)
+    num_blocks   = trial.suggest_int('num_blocks', 2, 4)
+    base_ch      = trial.suggest_categorical('base_ch', [32, 64, 128])
+    dropout      = trial.suggest_float('dropout', 0.0, 0.5, step=0.1)
+    use_residual = trial.suggest_categorical('use_residual', [True, False])
+
+    # Conditional: zero_init only relevant when residual is on
+    if use_residual:
+        zero_init_bn = trial.suggest_categorical('zero_init_bn', [True, False])
+    else:
+        zero_init_bn = False
+
+    # 2. Build model
+    model = build_model(
+        num_blocks=num_blocks,
+        base_ch=base_ch,
+        dropout=dropout,
+        use_residual=use_residual,
+    ).to(DEVICE)
+
+    # Apply He init
+    initialize_weights(model)
+
+    # Apply zero_init_bn if requested
+    if zero_init_bn:
+        apply_zero_init_last_bn(model)
+
+    # 3. Train with proxy epochs
+    val_acc = train_and_evaluate(
+        model,
+        num_epochs=PROXY_EPOCHS,
+        lr=lr,
+        weight_decay=weight_decay
+    )
+
+    return val_acc  # Optuna maximizes this
+
+# ── CREATE STUDY AND RUN ──────────────────────────────────
+study = optuna.create_study(
+    direction='maximize',
+    sampler=optuna.samplers.TPESampler(
+        n_startup_trials=10,  # random for first 10, then TPE
+        seed=42
+    ),
+    pruner=optuna.pruners.MedianPruner(
+        n_startup_trials=5,
+        n_warmup_steps=5      # don't prune before epoch 5
+    )
+)
+
+study.optimize(
+    objective,
+    n_trials=20,         # run 20 trials total
+    timeout=3600,        # OR stop after 1 hour, whichever comes first
+    gc_after_trial=True  # free GPU memory after each trial (important in Colab)
+)
+
+# ── PRINT RESULTS ─────────────────────────────────────────
+print("\n" + "="*50)
+print(f"Best val_acc (proxy): {study.best_value:.4f}")
+print(f"Best hyperparameters:")
+for k, v in study.best_params.items():
+    print(f"  {k}: {v}")
+print("="*50)
+
+# ── FULL RETRAIN WITH BEST CONFIG (3 SEEDS) ───────────────
+import numpy as np
+
+def set_seed(seed):
+    import random
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+full_results = []
+for seed in [42, 0, 123]:
+    set_seed(seed)
+    best = study.best_params
+    model = build_model(
+        num_blocks=best['num_blocks'],
+        base_ch=best['base_ch'],
+        dropout=best['dropout'],
+        use_residual=best['use_residual'],
+    ).to(DEVICE)
+    initialize_weights(model)
+    acc = train_and_evaluate(model, FULL_EPOCHS,
+                             best['lr'], best['wd'])
+    full_results.append(acc)
+    print(f"Seed {seed}: val_acc = {acc:.4f}")
+
+print(f"\nFinal: {np.mean(full_results):.4f} ± {np.std(full_results):.4f}")
+
+# ── VISUALIZATIONS ────────────────────────────────────────
+vis.plot_optimization_history(study).show()
+vis.plot_param_importances(study).show()
+vis.plot_contour(study, params=['lr', 'num_blocks']).show()
+vis.plot_slice(study).show()
+vis.plot_parallel_coordinate(study).show()
+------------------------------------------------------------
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 11 — COMMON MISTAKES AND HOW TO AVOID THEM
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+MISTAKE 1: Returning the TRAINING accuracy instead of VALIDATION accuracy.
+  Why bad: Optuna will optimize for overfitting. Every trial will just
+           memorize the training set. Your "best" model will be useless.
+  Fix: Always return val_acc (on held-out data the model never trained on).
+
+MISTAKE 2: Forgetting to reset the model between trials.
+  Why bad: Weights from trial N leak into trial N+1. Results are meaningless.
+  Fix: Build a FRESH model INSIDE the objective function every time.
+       NEVER reuse a model object across trials.
+       Also: create a FRESH optimizer inside objective every time.
+
+MISTAKE 3: Not calling model.eval() and torch.no_grad() during evaluation.
+  Why bad: BatchNorm and Dropout behave wrongly. Val accuracy is artificially
+           low and noisy. Optuna gets corrupted signal → bad suggestions.
+  Fix: model.eval() + torch.no_grad() block, always, without exception.
+
+MISTAKE 4: Using the TEST set as the validation set inside objective().
+  Why bad: You're leaking test data into your hyperparameter search.
+           Your final reported test accuracy is now optimistic/invalid.
+           This is a research integrity violation.
+  Fix: Use a SEPARATE validation split (or CV fold) inside objective.
+       The test set is only touched ONCE at the very end to report final results.
+
+MISTAKE 5: Running too few trials (< 10) and concluding Optuna "doesn't help."
+  Why bad: The first 10 trials are essentially random warmup.
+           TPE hasn't learned anything yet.
+  Fix: 20 trials minimum. 50 trials if you have the compute.
+       The improvement over random search becomes significant at 15+ trials.
+
+MISTAKE 6: Not setting gc_after_trial=True in a Colab notebook.
+  Why bad: GPU memory from previous trials accumulates.
+           By trial 10 you get CUDA OOM even though each trial individually fits.
+  Fix: study.optimize(objective, n_trials=20, gc_after_trial=True)
+       This forces garbage collection (frees tensors) after each trial.
+
+MISTAKE 7: Treating suggest_categorical for ordered things (like channel counts).
+  Example: suggest_categorical('ch', [32, 64, 128])
+  Why bad: Optuna treats these as UNORDERED categories. It doesn't know
+           that 128 > 64 > 32. Cannot learn "bigger channels tend to help."
+  Fix:     suggest_int('ch', 32, 128, step=32)
+           Now Optuna knows the ordering and can model the monotonic trend.
+
+MISTAKE 8: Wide search ranges for everything.
+  Why bad: lr range 1e-8 to 1.0 means Optuna wastes trials on obviously bad values.
+  Fix: Narrow your search range based on what you know works for ResNets:
+       lr:           1e-3 to 1e-1  (SGD for ResNets)
+       weight_decay: 1e-5 to 1e-3
+       momentum:     0.85 to 0.99
+       Prior knowledge → tighter range → fewer trials needed.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  SECTION 12 — QUICK REFERENCE CHEAT SHEET
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+INSTALL:
+  !pip install optuna plotly
+
+SUPPRESS LOGS (put this right after import):
+  optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+CREATE STUDY:
+  study = optuna.create_study(
+      direction='maximize',                             # or 'minimize'
+      sampler=optuna.samplers.TPESampler(seed=42),
+      pruner=optuna.pruners.MedianPruner(n_warmup_steps=5)
+  )
+
+SUGGEST METHODS:
+  trial.suggest_float('name', low, high, log=True)     # log-uniform float
+  trial.suggest_float('name', low, high)               # uniform float
+  trial.suggest_float('name', low, high, step=0.1)     # discrete float
+  trial.suggest_int('name', low, high)                 # integer
+  trial.suggest_int('name', low, high, step=N)         # stepped integer
+  trial.suggest_categorical('name', [a, b, c])         # choose from list
+
+REPORT + PRUNE (inside epoch loop in objective):
+  trial.report(val_acc, step=epoch)
+  if trial.should_prune():
+      raise optuna.exceptions.TrialPruned()
+
+RUN OPTIMIZATION:
+  study.optimize(objective, n_trials=20, gc_after_trial=True)
+
+READ RESULTS:
+  study.best_value          # best objective value
+  study.best_params         # dict of best hyperparameter values
+  study.best_trial          # Trial object for best trial
+  study.trials_dataframe()  # all trials as pandas DataFrame
+
+VISUALIZE (all return Plotly figures, call .show()):
+  vis.plot_optimization_history(study)
+  vis.plot_param_importances(study)
+  vis.plot_contour(study, params=['lr', 'wd'])
+  vis.plot_slice(study)
+  vis.plot_parallel_coordinate(study)
+
+HYPERPARAMETER LOG-SCALE RULE:
+  Learning rate?   → log=True, range [1e-4, 1e-1]
+  Weight decay?    → log=True, range [1e-5, 1e-3]
+  Dropout?         → log=False, range [0.0, 0.5]
+  Num blocks?      → suggest_int, range [2, 4]
+  Channel count?   → suggest_int with step=32, range [32, 128]
+  Architecture?    → suggest_categorical(['resnet', 'plain'])
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  END OF OPTUNA NOTE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
